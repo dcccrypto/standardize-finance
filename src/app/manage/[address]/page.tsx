@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { FEATURE_FLAGS } from "@/lib/constants";
 import { useManagedCoin } from "@/hooks/useManagedCoin";
 import { useWallet } from "@solana/wallet-adapter-react";
@@ -43,10 +43,18 @@ export default function ManagePage({ params }: { params: { address: string } }) 
 
   const {
     featureFlags, blacklist, loading, txHash, error, connected,
+    loadFeatureFlags, loadBlacklist,
     blacklistAdd, blacklistRemove, freezeAccount, thawAccount,
     setFlag, clearFlag,
     commitProbabilistic, openChannel, submitWorkProof, forceCloseChannel,
   } = useManagedCoin(params.address);
+
+  useEffect(() => {
+    if (connected) {
+      loadFeatureFlags();
+      loadBlacklist();
+    }
+  }, [connected]);
 
   // Form states
   const [blacklistAddr, setBlacklistAddr] = useState("");

@@ -1,70 +1,61 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useCallback } from "react";
 import { useWallet, useConnection } from "@solana/wallet-adapter-react";
 import { AnchorProvider, BN } from "@coral-xyz/anchor";
 import { PublicKey } from "@solana/web3.js";
-import {
-  ComplianceModule,
-  FeatureFlagsModule,
-  SSS_TOKEN_PROGRAM_ID,
-  SSS_TRANSFER_HOOK_PROGRAM_ID,
-  CdpModule,
-  ProbabilisticModule,
-  AgentPaymentChannelModule,
-  DisputePolicy,
-  ApcProofType,
-} from "@stbr/sss-token";
-import { DEVNET_CONNECTION } from "@/lib/sss";
-
-function makeAnchorWallet(wallet: ReturnType<typeof useWallet>) {
-  if (!wallet.publicKey || !wallet.signTransaction || !wallet.signAllTransactions) return null;
-  return {
-    publicKey: wallet.publicKey,
-    signTransaction: wallet.signTransaction,
-    signAllTransactions: wallet.signAllTransactions,
-    payer: { publicKey: wallet.publicKey } as any,
-  } as any;
-}
 
 export function useManagedCoin(mintAddress: string) {
   const wallet = useWallet();
   const { connection } = useConnection();
-
-  const [featureFlags, setFeatureFlags] = useState<bigint | null>(null);
   const [loading, setLoading] = useState(false);
   const [txHash, setTxHash] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [featureFlags, setFeatureFlags] = useState<bigint | null>(null);
   const [blacklist, setBlacklist] = useState<PublicKey[]>([]);
 
-  const anchorWallet = makeAnchorWallet(wallet);
-  const provider = anchorWallet
-    ? new AnchorProvider(connection, anchorWallet, { commitment: "confirmed" })
-    : null;
+  const connected = !!(wallet.publicKey && wallet.signTransaction && wallet.signAllTransactions);
 
-  const mint = (() => {
+  const getMint = () => {
     try { return new PublicKey(mintAddress); } catch { return null; }
-  })();
+  };
 
-  const ffModule = provider ? new FeatureFlagsModule(provider as any, SSS_TOKEN_PROGRAM_ID) : null;
-  const compModule = provider && mint
-    ? new ComplianceModule(provider as any, mint, SSS_TRANSFER_HOOK_PROGRAM_ID)
-    : null;
-  const cdpModule = provider && mint
-    ? new CdpModule(provider as any, mint, SSS_TOKEN_PROGRAM_ID)
-    : null;
-  const pbsModule = provider
-    ? new ProbabilisticModule(provider as any, SSS_TOKEN_PROGRAM_ID)
-    : null;
-  const apcModule = provider
-    ? new AgentPaymentChannelModule(provider as any, SSS_TOKEN_PROGRAM_ID)
-    : null;
+  // Lazy provider — only created when we actually need to transact
+  const getProvider = useCallback(() => {
+    if (!wallet.publicKey || !wallet.signTransaction || !wallet.signAllTransactions) {
+      throw new Error("Wallet not connected");
+    }
+    const anchorWallet = {
+      publicKey: wallet.publicKey,
+      signTransaction: wallet.signTransaction.bind(wallet),
+      signAllTransactions: wallet.signAllTransactions.bind(wallet),
+      payer: { publicKey: wallet.publicKey } as any,
+    } as any;
+    return new AnchorProvider(connection, anchorWallet, { commitment: "confirmed" });
+  }, [wallet.publicKey, wallet.signTransaction, wallet.signAllTransactions, connection]);
 
-  useEffect(() => {
-    if (!ffModule || !mint) return;
-    ffModule.getFeatureFlags(mint).then(setFeatureFlags).catch(() => {});
-    compModule?.getBlacklist().then(setBlacklist).catch(() => {});
-  }, [mintAddress, !!provider]);
+  // Lazy module factories — imported dynamically to avoid bundler constructor issues
+  const getComplianceModule = useCallback(async () => {
+    const { ComplianceModule, SSS_TRANSFER_HOOK_PROGRAM_ID } = await import("@stbr/sss-token");
+    const mint = getMint();
+    if (!mint) throw new Error("Invalid mint address");
+    return new ComplianceModule(getProvider() as any, mint, SSS_TRANSFER_HOOK_PROGRAM_ID);
+  }, [getProvider, mintAddress]);
+
+  const getFeatureFlagsModule = useCallback(async () => {
+    const { FeatureFlagsModule, SSS_TOKEN_PROGRAM_ID } = await import("@stbr/sss-token");
+    return new FeatureFlagsModule(getProvider() as any, SSS_TOKEN_PROGRAM_ID);
+  }, [getProvider]);
+
+  const getPbsModule = useCallback(async () => {
+    const { ProbabilisticModule, SSS_TOKEN_PROGRAM_ID } = await import("@stbr/sss-token");
+    return new ProbabilisticModule(getProvider() as any, SSS_TOKEN_PROGRAM_ID);
+  }, [getProvider]);
+
+  const getApcModule = useCallback(async () => {
+    const { AgentPaymentChannelModule, SSS_TOKEN_PROGRAM_ID } = await import("@stbr/sss-token");
+    return new AgentPaymentChannelModule(getProvider() as any, SSS_TOKEN_PROGRAM_ID);
+  }, [getProvider]);
 
   const run = useCallback(async (fn: () => Promise<string>) => {
     setLoading(true);
@@ -75,59 +66,78 @@ export function useManagedCoin(mintAddress: string) {
       setTxHash(sig);
       return sig;
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      setError(msg);
+      setError(e instanceof Error ? e.message : String(e));
       return null;
     } finally {
       setLoading(false);
     }
   }, []);
 
-  // --- Compliance ---
+  // Load feature flags on demand
+  const loadFeatureFlags = useCallback(async () => {
+    if (!connected) return;
+    try {
+      const { FeatureFlagsModule, SSS_TOKEN_PROGRAM_ID } = await import("@stbr/sss-token");
+      const mint = getMint();
+      if (!mint) return;
+      const ff = new FeatureFlagsModule(getProvider() as any, SSS_TOKEN_PROGRAM_ID);
+      const flags = await ff.getFeatureFlags(mint);
+      setFeatureFlags(flags);
+    } catch { /* ignore */ }
+  }, [connected, getProvider, mintAddress]);
+
+  const loadBlacklist = useCallback(async () => {
+    if (!connected) return;
+    try {
+      const comp = await getComplianceModule();
+      const list = await comp.getBlacklist();
+      setBlacklist(list);
+    } catch { /* ignore */ }
+  }, [connected, getComplianceModule]);
+
+  // Compliance
   const blacklistAdd = (address: string) => run(async () => {
-    if (!compModule) throw new Error("Wallet not connected");
-    const sig = await compModule.addToBlacklist(new PublicKey(address));
-    const updated = await compModule.getBlacklist();
-    setBlacklist(updated);
+    const comp = await getComplianceModule();
+    const sig = await comp.addToBlacklist(new PublicKey(address));
+    loadBlacklist();
     return sig;
   });
 
   const blacklistRemove = (address: string) => run(async () => {
-    if (!compModule) throw new Error("Wallet not connected");
-    const sig = await compModule.removeFromBlacklist(new PublicKey(address));
-    const updated = await compModule.getBlacklist();
-    setBlacklist(updated);
+    const comp = await getComplianceModule();
+    const sig = await comp.removeFromBlacklist(new PublicKey(address));
+    loadBlacklist();
     return sig;
   });
 
   const freezeAccount = (tokenAccount: string) => run(async () => {
-    if (!compModule) throw new Error("Wallet not connected");
-    return compModule.freezeAccount(new PublicKey(tokenAccount));
+    const comp = await getComplianceModule();
+    return comp.freezeAccount(new PublicKey(tokenAccount));
   });
 
   const thawAccount = (tokenAccount: string) => run(async () => {
-    if (!compModule) throw new Error("Wallet not connected");
-    return compModule.thawAccount(new PublicKey(tokenAccount));
+    const comp = await getComplianceModule();
+    return comp.thawAccount(new PublicKey(tokenAccount));
   });
 
-  // --- Feature Flags ---
+  // Feature flags
   const setFlag = (flag: bigint) => run(async () => {
-    if (!ffModule || !mint) throw new Error("Wallet not connected");
-    const sig = await ffModule.setFeatureFlag({ mint, flag });
-    const updated = await ffModule.getFeatureFlags(mint);
-    setFeatureFlags(updated);
+    const ff = await getFeatureFlagsModule();
+    const mint = getMint()!;
+    const sig = await ff.setFeatureFlag({ mint, flag });
+    loadFeatureFlags();
     return sig;
   });
 
   const clearFlag = (flag: bigint) => run(async () => {
-    if (!ffModule || !mint) throw new Error("Wallet not connected");
-    const sig = await ffModule.clearFeatureFlag({ mint, flag });
-    const updated = await ffModule.getFeatureFlags(mint);
-    setFeatureFlags(updated);
+    const ff = await getFeatureFlagsModule();
+    const mint = getMint()!;
+    const sig = await ff.clearFeatureFlag({ mint, flag });
+    loadFeatureFlags();
     return sig;
   });
 
-  // --- PBS ---
+  // PBS
   const commitProbabilistic = (
     conditionHashHex: string,
     amount: number,
@@ -135,12 +145,12 @@ export function useManagedCoin(mintAddress: string) {
     expirySlot: number,
     escrowTokenAccount: string,
   ) => run(async () => {
-    if (!pbsModule || !mint || !wallet.publicKey) throw new Error("Wallet not connected");
-    const conditionHash = Buffer.from(conditionHashHex.replace(/^0x/, ""), "hex");
-    const result = await pbsModule.commitProbabilistic({
+    const pbs = await getPbsModule();
+    const mint = getMint()!;
+    const result = await pbs.commitProbabilistic({
       mint,
       amount: new BN(amount),
-      conditionHash,
+      conditionHash: Buffer.from(conditionHashHex.replace(/^0x/, ""), "hex"),
       expirySlot: new BN(expirySlot),
       claimant: new PublicKey(claimant),
       escrowTokenAccount: new PublicKey(escrowTokenAccount),
@@ -149,15 +159,17 @@ export function useManagedCoin(mintAddress: string) {
     return result.txSig;
   });
 
-  // --- APC ---
+  // APC
   const openChannel = (
     counterparty: string,
     depositAmount: number,
     timeoutSlots: number,
-    channelId: number
+    channelId: number,
   ) => run(async () => {
-    if (!apcModule || !mint || !wallet.publicKey) throw new Error("Wallet not connected");
-    const result = await apcModule.openChannel({
+    const { DisputePolicy } = await import("@stbr/sss-token");
+    const apc = await getApcModule();
+    const mint = getMint()!;
+    const result = await apc.openChannel({
       mint,
       counterparty: new PublicKey(counterparty),
       deposit: new BN(depositAmount),
@@ -169,20 +181,21 @@ export function useManagedCoin(mintAddress: string) {
   });
 
   const submitWorkProof = (channelId: number, taskHashHex: string, outputHashHex: string) => run(async () => {
-    if (!apcModule || !mint || !wallet.publicKey) throw new Error("Wallet not connected");
-    const taskHash = Buffer.from(taskHashHex.replace(/^0x/, ""), "hex");
-    const outputHash = Buffer.from(outputHashHex.replace(/^0x/, ""), "hex");
-    return apcModule.submitWorkProof(new BN(channelId), {
+    const { ApcProofType } = await import("@stbr/sss-token");
+    const apc = await getApcModule();
+    const mint = getMint()!;
+    return apc.submitWorkProof(new BN(channelId), {
       mint,
-      taskHash,
-      outputHash,
+      taskHash: Buffer.from(taskHashHex.replace(/^0x/, ""), "hex"),
+      outputHash: Buffer.from(outputHashHex.replace(/^0x/, ""), "hex"),
       proofType: ApcProofType.HashProof,
     });
   });
 
   const forceCloseChannel = (channelId: number) => run(async () => {
-    if (!apcModule || !mint || !wallet.publicKey) throw new Error("Wallet not connected");
-    return apcModule.forceClose(new BN(channelId), { mint });
+    const apc = await getApcModule();
+    const mint = getMint()!;
+    return apc.forceClose(new BN(channelId), { mint });
   });
 
   return {
@@ -191,8 +204,9 @@ export function useManagedCoin(mintAddress: string) {
     loading,
     txHash,
     error,
-    connected: !!provider,
-    mint,
+    connected,
+    loadFeatureFlags,
+    loadBlacklist,
     blacklistAdd,
     blacklistRemove,
     freezeAccount,

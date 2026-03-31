@@ -27,10 +27,10 @@ export default function DeployPage() {
         name: config.name,
         symbol: config.symbol,
         decimals: parseInt(config.decimals),
-        maxSupply: config.maxSupply ? BigInt(config.maxSupply) : BigInt(0),
+        maxSupply: config.maxSupply ? BigInt(config.maxSupply) : 0n,
         preset: presetName as "SSS-1" | "SSS-2" | "SSS-3",
       });
-      if (sdk) setDeployedMint(sdk.mint.toBase58());
+      if (sdk) setDeployedMint((sdk as any).mint.toBase58());
     } catch (e: unknown) {
       setDeployError(e instanceof Error ? e.message : String(e));
     }

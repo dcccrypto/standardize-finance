@@ -1,53 +1,43 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useState, useCallback } from "react";
 import { useWallet, useConnection } from "@solana/wallet-adapter-react";
 import { AnchorProvider } from "@coral-xyz/anchor";
-import {
-  SolanaStablecoin,
-  SSS_TOKEN_PROGRAM_ID,
-  SSS_TRANSFER_HOOK_PROGRAM_ID,
-  ComplianceModule,
-  FeatureFlagsModule,
-} from "@stbr/sss-token";
-import { PublicKey } from "@solana/web3.js";
-
-export function useAnchorProvider() {
-  const { connection } = useConnection();
-  const wallet = useWallet();
-
-  if (!wallet.publicKey || !wallet.signTransaction || !wallet.signAllTransactions) {
-    return null;
-  }
-
-  const anchorWallet = {
-    publicKey: wallet.publicKey,
-    signTransaction: wallet.signTransaction,
-    signAllTransactions: wallet.signAllTransactions,
-    payer: { publicKey: wallet.publicKey } as any,
-  } as any;
-
-  return new AnchorProvider(connection, anchorWallet, { commitment: "confirmed" });
-}
 
 export function useSSS() {
-  const provider = useAnchorProvider();
+  const wallet = useWallet();
+  const { connection } = useConnection();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // ComplianceModule needs (provider, mint, hookProgramId) — mint is passed per-stablecoin at call time
-  // so we expose a factory instead
-  const getCompliance = (mint: PublicKey) => provider
-    ? new ComplianceModule(provider as any, mint, SSS_TRANSFER_HOOK_PROGRAM_ID)
-    : null;
-  const featureFlags = provider ? new FeatureFlagsModule(provider as any, SSS_TOKEN_PROGRAM_ID) : null;
+  const connected = !!(wallet.publicKey && wallet.signTransaction && wallet.signAllTransactions);
 
-  const run = useCallback(async <T>(fn: () => Promise<T>): Promise<T | null> => {
+  const getProvider = useCallback(() => {
+    if (!wallet.publicKey || !wallet.signTransaction || !wallet.signAllTransactions) {
+      throw new Error("Wallet not connected");
+    }
+    const anchorWallet = {
+      publicKey: wallet.publicKey,
+      signTransaction: wallet.signTransaction.bind(wallet),
+      signAllTransactions: wallet.signAllTransactions.bind(wallet),
+      payer: { publicKey: wallet.publicKey } as any,
+    } as any;
+    return new AnchorProvider(connection, anchorWallet, { commitment: "confirmed" });
+  }, [wallet.publicKey, wallet.signTransaction, wallet.signAllTransactions, connection]);
+
+  const deploy = useCallback(async (config: {
+    name: string;
+    symbol: string;
+    decimals: number;
+    maxSupply: bigint;
+    preset: "SSS-1" | "SSS-2" | "SSS-3";
+  }) => {
     setLoading(true);
     setError(null);
     try {
-      const result = await fn();
-      return result;
+      const { SolanaStablecoin, SSS_TOKEN_PROGRAM_ID } = await import("@stbr/sss-token");
+      const provider = getProvider();
+      return await SolanaStablecoin.create(provider as any, config as any, { programId: SSS_TOKEN_PROGRAM_ID });
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       setError(msg);
@@ -55,16 +45,7 @@ export function useSSS() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [getProvider]);
 
-  /**
-   * Deploy a new stablecoin using SolanaStablecoin.create()
-   */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const deploy = useCallback(async (config: any) => {
-    if (!provider) throw new Error("Wallet not connected");
-    return SolanaStablecoin.create(provider as any, config, { programId: SSS_TOKEN_PROGRAM_ID });
-  }, [provider]);
-
-  return { getCompliance, featureFlags, loading, error, run, deploy, connected: !!provider, provider };
+  return { deploy, loading, error, connected };
 }

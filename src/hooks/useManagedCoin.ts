@@ -1,9 +1,16 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { useWallet, useConnection } from "@solana/wallet-adapter-react";
 import { AnchorProvider, BN } from "@coral-xyz/anchor";
 import { PublicKey } from "@solana/web3.js";
+
+// Pre-load SDK at module level — avoids async import delay before wallet signing
+let sdkPromise: Promise<typeof import("@stbr/sss-token")> | null = null;
+function preloadSdk() {
+  if (!sdkPromise) sdkPromise = import("@stbr/sss-token");
+  return sdkPromise;
+}
 
 export function useManagedCoin(mintAddress: string) {
   const wallet = useWallet();
@@ -13,6 +20,12 @@ export function useManagedCoin(mintAddress: string) {
   const [error, setError] = useState<string | null>(null);
   const [featureFlags, setFeatureFlags] = useState<bigint | null>(null);
   const [blacklist, setBlacklist] = useState<PublicKey[]>([]);
+  const sdkRef = useRef<typeof import("@stbr/sss-token") | null>(null);
+
+  // Pre-load SDK on mount
+  useEffect(() => {
+    preloadSdk().then(sdk => { sdkRef.current = sdk; });
+  }, []);
 
   const connected = !!(wallet.publicKey && wallet.signTransaction && wallet.signAllTransactions);
 
@@ -36,24 +49,24 @@ export function useManagedCoin(mintAddress: string) {
 
   // Lazy module factories — imported dynamically to avoid bundler constructor issues
   const getComplianceModule = useCallback(async () => {
-    const { ComplianceModule, SSS_TRANSFER_HOOK_PROGRAM_ID } = await import("@stbr/sss-token");
+    const { ComplianceModule, SSS_TRANSFER_HOOK_PROGRAM_ID } = sdkRef.current ?? await preloadSdk();
     const mint = getMint();
     if (!mint) throw new Error("Invalid mint address");
     return new ComplianceModule(getProvider() as any, mint, SSS_TRANSFER_HOOK_PROGRAM_ID);
   }, [getProvider, mintAddress]);
 
   const getFeatureFlagsModule = useCallback(async () => {
-    const { FeatureFlagsModule, SSS_TOKEN_PROGRAM_ID } = await import("@stbr/sss-token");
+    const { FeatureFlagsModule, SSS_TOKEN_PROGRAM_ID } = sdkRef.current ?? await preloadSdk();
     return new FeatureFlagsModule(getProvider() as any, SSS_TOKEN_PROGRAM_ID);
   }, [getProvider]);
 
   const getPbsModule = useCallback(async () => {
-    const { ProbabilisticModule, SSS_TOKEN_PROGRAM_ID } = await import("@stbr/sss-token");
+    const { ProbabilisticModule, SSS_TOKEN_PROGRAM_ID } = sdkRef.current ?? await preloadSdk();
     return new ProbabilisticModule(getProvider() as any, SSS_TOKEN_PROGRAM_ID);
   }, [getProvider]);
 
   const getApcModule = useCallback(async () => {
-    const { AgentPaymentChannelModule, SSS_TOKEN_PROGRAM_ID } = await import("@stbr/sss-token");
+    const { AgentPaymentChannelModule, SSS_TOKEN_PROGRAM_ID } = sdkRef.current ?? await preloadSdk();
     return new AgentPaymentChannelModule(getProvider() as any, SSS_TOKEN_PROGRAM_ID);
   }, [getProvider]);
 
@@ -77,7 +90,7 @@ export function useManagedCoin(mintAddress: string) {
   const loadFeatureFlags = useCallback(async () => {
     if (!connected) return;
     try {
-      const { FeatureFlagsModule, SSS_TOKEN_PROGRAM_ID } = await import("@stbr/sss-token");
+      const { FeatureFlagsModule, SSS_TOKEN_PROGRAM_ID } = sdkRef.current ?? await preloadSdk();
       const mint = getMint();
       if (!mint) return;
       const ff = new FeatureFlagsModule(getProvider() as any, SSS_TOKEN_PROGRAM_ID);
@@ -166,7 +179,7 @@ export function useManagedCoin(mintAddress: string) {
     timeoutSlots: number,
     channelId: number,
   ) => run(async () => {
-    const { DisputePolicy } = await import("@stbr/sss-token");
+    const { DisputePolicy } = sdkRef.current ?? await preloadSdk();
     const apc = await getApcModule();
     const mint = getMint()!;
     const result = await apc.openChannel({
@@ -181,7 +194,7 @@ export function useManagedCoin(mintAddress: string) {
   });
 
   const submitWorkProof = (channelId: number, taskHashHex: string, outputHashHex: string) => run(async () => {
-    const { ApcProofType } = await import("@stbr/sss-token");
+    const { ApcProofType } = sdkRef.current ?? await preloadSdk();
     const apc = await getApcModule();
     const mint = getMint()!;
     return apc.submitWorkProof(new BN(channelId), {

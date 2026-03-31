@@ -16,7 +16,7 @@
     "@solana/wallet-adapter-react-ui": "^0.9.39",
     "@solana/wallet-adapter-wallets": "^0.19.37",
     "@solana/web3.js": "^1.98.4",
-    "@stbr/sss-token": "file:../solana-stablecoin-standard/sdk/stbr-sss-token-0.1.0.tgz",
+    "@stbr/sss-token": "file:./vendor/sss-token",
     "next": "16.2.1",
     "react": "19.2.4",
     "react-dom": "19.2.4"

@@ -1,0 +1,253 @@
+"use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.OracleParamsModule = exports.RECOMMENDED_MAX_ORACLE_CONF_BPS = exports.MAX_ORACLE_AGE_SECONDS = exports.DEFAULT_MAX_ORACLE_AGE_SECS = void 0;
+const web3_js_1 = require("@solana/web3.js");
+// ─── Constants ────────────────────────────────────────────────────────────────
+/**
+ * Default maximum Pyth price age in seconds (matches on-chain DEFAULT_MAX_PRICE_AGE_SECS).
+ * Used by `cdp_borrow_stable` and `cdp_liquidate` when `max_oracle_age_secs` is 0.
+ */
+exports.DEFAULT_MAX_ORACLE_AGE_SECS = 60;
+/**
+ * Alias for {@link DEFAULT_MAX_ORACLE_AGE_SECS} — SSS-094 canonical export name.
+ */
+exports.MAX_ORACLE_AGE_SECONDS = exports.DEFAULT_MAX_ORACLE_AGE_SECS;
+/**
+ * Recommended mainnet `max_oracle_conf_bps` value (1%).
+ * Prices whose confidence interval exceeds 1% of price are rejected.
+ */
+exports.RECOMMENDED_MAX_ORACLE_CONF_BPS = 100;
+// ─── OracleParamsModule ──────────────────────────────────────────────────────
+/**
+ * OracleParamsModule — SDK client for SSS-090 oracle safety parameters.
+ *
+ * Wraps the `set_oracle_params` Anchor instruction that lets the stablecoin
+ * authority configure Pyth staleness and confidence-interval thresholds used
+ * by `cdp_borrow_stable` and `cdp_liquidate`.
+ *
+ * On-chain semantics:
+ * - `max_oracle_age_secs`: rejects prices older than this many seconds.
+ *   0 falls back to the hardcoded default of 60 s.
+ * - `max_oracle_conf_bps`: rejects prices where conf/price (in bps) exceeds
+ *   this value. 0 disables the confidence check entirely.
+ *
+ * @example
+ * ```ts
+ * import { OracleParamsModule, RECOMMENDED_MAX_ORACLE_CONF_BPS } from '@sss/sdk';
+ *
+ * const op = new OracleParamsModule(provider, programId);
+ *
+ * // Configure tight oracle safety for mainnet
+ * await op.setOracleParams({
+ *   mint,
+ *   maxAgeSecs: 60,
+ *   maxConfBps: RECOMMENDED_MAX_ORACLE_CONF_BPS, // 1%
+ * });
+ *
+ * // Read current settings
+ * const params = await op.getOracleParams(mint);
+ * console.log(params); // { maxAgeSecs: 60, maxConfBps: 100 }
+ *
+ * // Disable confidence check (e.g. on devnet with mock feeds)
+ * await op.setOracleParams({ mint, maxAgeSecs: 300, maxConfBps: 0 });
+ * ```
+ */
+class OracleParamsModule {
+    constructor(provider, programId) {
+        this.provider = provider;
+        this.programId = programId;
+    }
+    // ─── Helpers ──────────────────────────────────────────────────────────────
+    configPda(mint) {
+        return web3_js_1.PublicKey.findProgramAddressSync([Buffer.from('stablecoin-config'), mint.toBuffer()], this.programId);
+    }
+    // ─── Write ────────────────────────────────────────────────────────────────
+    /**
+     * Configure oracle staleness and confidence parameters for a CDP stablecoin.
+     *
+     * Only the stablecoin `authority` may call this. The instruction modifies
+     * `StablecoinConfig.max_oracle_age_secs` and `StablecoinConfig.max_oracle_conf_bps`
+     * atomically on-chain.
+     *
+     * @param args.mint       - The SSS-3 stablecoin mint.
+     * @param args.maxAgeSecs - Max Pyth price age in seconds (0 = on-chain default).
+     * @param args.maxConfBps - Max confidence/price ratio in bps (0 = disabled).
+     * @returns Transaction signature.
+     */
+    async setOracleParams(args) {
+        const { mint, maxAgeSecs, maxConfBps } = args;
+        if (maxAgeSecs < 0 || maxAgeSecs > 0xffffffff) {
+            throw new Error(`maxAgeSecs must be a u32 (0–${0xffffffff}), got ${maxAgeSecs}`);
+        }
+        if (maxConfBps < 0 || maxConfBps > 0xffff) {
+            throw new Error(`maxConfBps must be a u16 (0–${0xffff}), got ${maxConfBps}`);
+        }
+        const [configPda] = this.configPda(mint);
+        // Build the instruction discriminator for `set_oracle_params` (sighash).
+        // SHA-256("global:set_oracle_params")[0..8]
+        const discriminator = Buffer.from([
+            0x20, 0xb9, 0xc5, 0xe8, 0x6b, 0x01, 0x26, 0x57,
+        ]);
+        // Encode args: max_age_secs (u32 LE) + max_conf_bps (u16 LE)
+        const data = Buffer.alloc(8 + 4 + 2);
+        discriminator.copy(data, 0);
+        data.writeUInt32LE(maxAgeSecs, 8);
+        data.writeUInt16LE(maxConfBps, 12);
+        const { Transaction, TransactionInstruction } = await Promise.resolve().then(() => __importStar(require('@solana/web3.js')));
+        const ix = new TransactionInstruction({
+            programId: this.programId,
+            keys: [
+                { pubkey: this.provider.wallet.publicKey, isSigner: true, isWritable: false },
+                { pubkey: configPda, isSigner: false, isWritable: true },
+                { pubkey: mint, isSigner: false, isWritable: false },
+                {
+                    pubkey: new web3_js_1.PublicKey('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'),
+                    isSigner: false,
+                    isWritable: false,
+                },
+            ],
+            data,
+        });
+        const tx = new Transaction().add(ix);
+        return this.provider.sendAndConfirm(tx, []);
+    }
+    // ─── Read ─────────────────────────────────────────────────────────────────
+    /**
+     * Fetch oracle parameters stored in `StablecoinConfig`.
+     *
+     * Reads the raw account data and deserialises
+     * `max_oracle_age_secs` (u32) and `max_oracle_conf_bps` (u16)
+     * from the known byte offsets.
+     *
+     * @param mint - The stablecoin mint whose config to read.
+     * @returns {@link OracleParams} with the current settings.
+     */
+    async getOracleParams(mint) {
+        const [configPda] = this.configPda(mint);
+        const accountInfo = await this.provider.connection.getAccountInfo(configPda);
+        if (!accountInfo) {
+            throw new Error(`StablecoinConfig PDA not found for mint ${mint.toBase58()}`);
+        }
+        const data = accountInfo.data;
+        // StablecoinConfig layout (see state.rs, post-SSS-090):
+        //  [0..8]   discriminator
+        //  [8..40]  authority: Pubkey
+        //  [40..72] mint: Pubkey
+        //  [72..73] preset: u8
+        //  [73..74] paused: bool
+        //  [74..82] max_supply: u64
+        //  [82..90] total_minted: u64
+        //  [90..98] total_burned: u64
+        //  [98..99] bump: u8
+        //  ... (minter_registry, collateral_vault, feature_flags, spend_limit, etc.)
+        //
+        // The two SSS-090 fields were appended just before the final `bump` at the
+        // end of the struct. To stay robust against layout drift we scan from the
+        // end of the buffer:
+        //   -1: bump (u8)
+        //   -3..-1: max_oracle_conf_bps (u16 LE)
+        //   -7..-3: max_oracle_age_secs (u32 LE)
+        //
+        // This makes the reader independent of exact middle-field sizes.
+        const len = data.length;
+        const maxAgeSecs = data.readUInt32LE(len - 7);
+        const maxConfBps = data.readUInt16LE(len - 3);
+        return { maxAgeSecs, maxConfBps };
+    }
+    /**
+     * Alias for {@link getOracleParams} — SSS-094 canonical method name.
+     *
+     * @param mint - The stablecoin mint whose config to read.
+     * @returns {@link OracleParamsConfig} with the current settings.
+     */
+    async fetchOracleParams(mint) {
+        return this.getOracleParams(mint);
+    }
+    /**
+     * Validate a candidate Pyth price feed against the configured oracle params.
+     *
+     * Checks:
+     * 1. Staleness — `priceAgeSeconds` must not exceed `effectiveMaxAgeSecs`.
+     * 2. Confidence — when `maxConfBps > 0`, `confBps` must not exceed it.
+     *
+     * @param mint           - The stablecoin mint whose config provides thresholds.
+     * @param priceAgeSeconds - How many seconds old the current price is.
+     * @param confBps         - Confidence interval expressed as basis points of price
+     *                          (conf / price * 10_000). Pass 0 to skip confidence check.
+     * @returns {@link OracleFeedValidation} indicating pass/fail with reason.
+     */
+    async validateOracleFeed(mint, priceAgeSeconds, confBps) {
+        if (!Number.isFinite(priceAgeSeconds) || priceAgeSeconds < 0) {
+            throw new Error(`priceAgeSeconds must be a finite non-negative number, got ${priceAgeSeconds}`);
+        }
+        if (!Number.isFinite(confBps) || confBps < 0) {
+            throw new Error(`confBps must be a finite non-negative number, got ${confBps}`);
+        }
+        const params = await this.getOracleParams(mint);
+        const maxAge = params.maxAgeSecs === 0 ? exports.DEFAULT_MAX_ORACLE_AGE_SECS : params.maxAgeSecs;
+        if (priceAgeSeconds > maxAge) {
+            return {
+                valid: false,
+                reason: `Oracle price is stale: age ${priceAgeSeconds}s exceeds max ${maxAge}s`,
+            };
+        }
+        if (params.maxConfBps > 0 && confBps > params.maxConfBps) {
+            return {
+                valid: false,
+                reason: `Oracle confidence too wide: ${confBps} bps exceeds max ${params.maxConfBps} bps`,
+            };
+        }
+        return { valid: true };
+    }
+    /**
+     * Returns `true` when the confidence-interval check is enabled
+     * (`max_oracle_conf_bps > 0`).
+     */
+    async isConfidenceCheckEnabled(mint) {
+        const params = await this.getOracleParams(mint);
+        return params.maxConfBps > 0;
+    }
+    /**
+     * Returns the effective max oracle age in seconds.
+     * Resolves the on-chain default (60 s) when `max_oracle_age_secs` is 0.
+     */
+    async effectiveMaxAgeSecs(mint) {
+        const params = await this.getOracleParams(mint);
+        return params.maxAgeSecs === 0 ? exports.DEFAULT_MAX_ORACLE_AGE_SECS : params.maxAgeSecs;
+    }
+}
+exports.OracleParamsModule = OracleParamsModule;
+//# sourceMappingURL=OracleParamsModule.js.map

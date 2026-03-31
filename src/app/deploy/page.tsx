@@ -214,10 +214,19 @@ export default function DeployPage() {
               {activeFlags.size === 0 && <span style={{ fontSize: "12px", color: "var(--text-3)" }}>No flags active</span>}
             </div>
           </div>
-          <div className="card" style={{ padding: "16px", marginBottom: "24px", borderColor: "#374151", display: "flex", gap: "12px", alignItems: "center" }}>
-            <span style={{ fontFamily: "JetBrains Mono, monospace", fontSize: "11px", color: "var(--text-3)" }}>
-              Network: DEVNET · Connect wallet to deploy
-            </span>
+          <div className="card" style={{ padding: "16px", marginBottom: "24px", borderColor: wallet.publicKey ? "var(--green)" : "#374151", display: "flex", gap: "12px", alignItems: "center" }}>
+            {wallet.publicKey ? (
+              <>
+                <div className="pulse-dot" />
+                <span style={{ fontFamily: "JetBrains Mono, monospace", fontSize: "11px", color: "var(--green)" }}>
+                  DEVNET · {wallet.publicKey.toBase58().slice(0, 8)}...{wallet.publicKey.toBase58().slice(-6)}
+                </span>
+              </>
+            ) : (
+              <span style={{ fontFamily: "JetBrains Mono, monospace", fontSize: "11px", color: "var(--text-3)" }}>
+                Network: DEVNET · Connect wallet to deploy
+              </span>
+            )}
           </div>
           {deployError && (
             <div className="card" style={{ padding: "12px 16px", marginBottom: "16px", borderColor: "var(--red)" }}>
@@ -233,8 +242,8 @@ export default function DeployPage() {
           )}
           <div style={{ display: "flex", justifyContent: "space-between" }}>
             <button className="btn-outline" onClick={() => setStep(3)}>← Back</button>
-            <button className="btn-primary" onClick={handleDeploy} disabled={deploying || !wallet.connected} style={{ opacity: (!wallet.connected || deploying) ? 0.5 : 1 }}>
-              {deploying ? "Deploying..." : !wallet.connected ? "Connect Wallet to Deploy" : "Deploy to Devnet →"}
+            <button className="btn-primary" onClick={handleDeploy} disabled={deploying || !wallet.publicKey} style={{ opacity: (!wallet.publicKey || deploying) ? 0.5 : 1 }}>
+              {deploying ? "Deploying..." : !wallet.publicKey ? "Connect Wallet to Deploy" : "Deploy to Devnet →"}
             </button>
           </div>
         </div>
